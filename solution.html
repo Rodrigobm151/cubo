@@ -1,77 +1,243 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>NeonCube Solver</title>
-    <link rel="stylesheet" href="css/style.css">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Teste RDO → PDF (frontend)</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; }
+  h1 { font-size: 1.35rem; }
+  .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  button { background: #2563eb; color: white; border: 0; padding: .7rem 1.2rem; border-radius: 6px; font-size: 1rem; cursor: pointer; }
+  button:disabled { background: #93c5fd; cursor: wait; }
+  #status { color: #4b5563; font-size: .9rem; margin-top: .75rem; }
+  #previews { display: flex; flex-wrap: wrap; gap: 8px; margin-top: .75rem; }
+  #previews img { width: 140px; height: 105px; object-fit: cover; border-radius: 6px; border: 1px solid #e5e7eb; }
+  code { background: #f3f4f6; padding: 2px 4px; border-radius: 4px; font-size: .85em; }
+</style>
 </head>
 <body>
-    <div id="app">
-        <div id="solver" class="screen active">
-            <div class="solver-header">
-                <h1 class="neon-text">SOLUÇÃO<span class="magenta">3D</span></h1>
-                <button id="btnBack" class="back-btn">← VOLTAR</button>
-            </div>
+  <h1>Teste: JSON → PDF no navegador</h1>
+  <p>O JSON abaixo é o “RDO”. As fotos vêm via URL (<code>picsum.photos</code>, com CORS liberado).
+     O botão calcula o <code>SHA-256</code> do JSON, embute as fotos com <code>pdf-lib</code>
+     e gera o PDF com uma seção de assinatura + hash.</p>
 
-            <div class="cube-container" id="cubeContainer"></div>
+  <div class="card">
+    <button id="genBtn">Gerar PDF</button>
+    <p id="status"></p>
+    <div id="previews"></div>
+  </div>
 
-            <div class="solution-panel">
-                <div class="move-display" id="moveDisplay">
-                    <span class="move-current" id="currentMove">--</span>
-                    <span class="move-count" id="moveCount">0 / 0</span>
-                </div>
+  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <script>
+    const { PDFDocument, StandardFonts, rgb } = PDFLib;
 
-                <div class="algorithm-display" id="algorithmDisplay">
-                    Aguardando...
-                </div>
+    // ---------- JSON mock do RDO ----------
+    const rdo = {
+      id: "RDO-2026-001",
+      obra: "Obra Exemplo — Trecho A",
+      data: "2026-12-07",
+      clima: "Ensolarado, 28°C",
+      responsavel: "João da Silva",
+      atividades: [
+        "Concretagem da laje do bloco 2 (12 m³).",
+        "Montagem de armaduras no pilar P-15.",
+        "Compactação do aterro no trecho 3.",
+        "Recebimento de 2 cargas de brita."
+      ],
+      fotos: [
+        { url: "https://picsum.photos/seed/rdo-1/1200/900.jpg", legenda: "Concretagem da laje" },
+        { url: "https://picsum.photos/seed/rdo-2/1200/900.jpg", legenda: "Armaduras do pilar P-15" },
+        { url: "https://picsum.photos/seed/rdo-3/1200/900.jpg", legenda: "Aterro — trecho 3" },
+        { url: "https://picsum.photos/seed/rdo-4/1200/900.jpg", legenda: "Vista geral do canteiro" }
+      ],
+      assinatura: {
+        nome: "Maria Souza",
+        cargo: "Engenheira Responsável — CREA 000000",
+        dataHora: "2026-12-07T15:30:00-03:00"
+      }
+    };
 
-                <div class="controls-solver">
-                    <button id="btnPrev" class="neon-btn small">◀ ANTERIOR</button>
-                    <button id="btnPlay" class="neon-btn cyan play">▶ PLAY</button>
-                    <button id="btnNext" class="neon-btn small">PRÓXIMO ▶</button>
-                </div>
+    const $ = (id) => document.getElementById(id);
 
-                <div class="speed-control">
-                    <label>Velocidade:</label>
-                    <input type="range" id="speedRange" min="0.5" max="3" step="0.5" value="1">
-                    <span id="speedValue">1x</span>
-                </div>
-            </div>
+    // ---------- Utilidades ----------
+    async function sha256Hex(str) {
+      const data = new TextEncoder().encode(str);
+      const digest = await crypto.subtle.digest("SHA-256", data);
+      return [...new Uint8Array(digest)]
+        .map(b => b.toString(16).padStart(2, "0")).join("");
+    }
 
-            <div class="notation-help">
-                <h3>Notação:</h3>
-                <div class="notation-grid">
-                    <span class="notation-item"><b>R</b> Direita</span>
-                    <span class="notation-item"><b>L</b> Esquerda</span>
-                    <span class="notation-item"><b>U</b> Topo</span>
-                    <span class="notation-item"><b>D</b> Base</span>
-                    <span class="notation-item"><b>F</b> Frente</span>
-                    <span class="notation-item"><b>B</b> Trás</span>
-                    <span class="notation-item"><b>'</b> Anti-horário</span>
-                    <span class="notation-item"><b>2</b> 180°</span>
-                </div>
-            </div>
-        </div>
-    </div>
+    async function fetchBytes(url) {
+      const res = await fetch(url, { mode: "cors", cache: "no-store" });
+      if (!res.ok) throw new Error(`Falha ao baixar (${res.status}): ${url}`);
+      return new Uint8Array(await res.arrayBuffer());
+    }
 
-    <script src="js/cubejs/cube.js"></script>
-    <script src="js/cubejs/solve.js"></script>
-    <script src="js/cube3d.js"></script>
-    <script>
-        // Initialize solution page
-        document.addEventListener('DOMContentLoaded', () => {
-            const cubeData = localStorage.getItem('cubeState');
-            if (!cubeData) {
-                alert('Nenhum cubo detectado! Volte e escaneie primeiro.');
-                window.location.href = 'index.html';
-                return;
-            }
-            
-            window.solver = new CubeSolver(JSON.parse(cubeData));
+    function showPreviews() {
+      $("previews").innerHTML = rdo.fotos.map(f =>
+        `<img src="${f.url}" alt="${f.legenda}" title="${f.legenda}">`
+      ).join("");
+    }
+
+    // ---------- Geração do PDF ----------
+    async function generatePdf() {
+      const btn = $("genBtn");
+      const status = $("status");
+      btn.disabled = true;
+
+      try {
+        status.textContent = "Calculando SHA-256 do JSON...";
+        const hash = await sha256Hex(JSON.stringify(rdo));
+
+        const pdf = await PDFDocument.create();
+        const font     = await pdf.embedFont(StandardFonts.Helvetica);
+        const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
+        const fontItal = await pdf.embedFont(StandardFonts.HelveticaOblique);
+
+        const W = 595.28, H = 841.89, M = 48;
+        const contentW = W - 2 * M;
+
+        let page = pdf.addPage([W, H]);
+        let y = H - M;
+
+        const newPage = () => {
+          page = pdf.addPage([W, H]);
+          y = H - M;
+          page.drawRectangle({ x: M, y: y - 6, width: contentW, height: 4, color: rgb(0.12, 0.35, 0.65) });
+          y -= 24;
+        };
+
+        // ----- Cabeçalho -----
+        page.drawRectangle({ x: M, y: y - 28, width: contentW, height: 28, color: rgb(0.12, 0.35, 0.65) });
+        page.drawText("RELATÓRIO DIÁRIO DE OBRA", {
+          x: M + 10, y: y - 19, size: 14, font: fontBold, color: rgb(1, 1, 1)
         });
-    </script>
+        y -= 50;
+
+        // ----- Informações -----
+        const infoLines = [
+          [`RDO: ${rdo.id}`, `Data: ${rdo.data}`],
+          [`Obra: ${rdo.obra}`, `Clima: ${rdo.clima}`],
+          [`Responsável: ${rdo.responsavel}`, ""]
+        ];
+        for (const [left, right] of infoLines) {
+          page.drawText(left, { x: M, y, size: 10.5, font: fontBold });
+          if (right) page.drawText(right, { x: M + contentW / 2, y, size: 10.5, font });
+          y -= 15;
+        }
+        y -= 10;
+
+        // ----- Atividades -----
+        page.drawText("ATIVIDADES EXECUTADAS", { x: M, y, size: 11, font: fontBold, color: rgb(0.12, 0.35, 0.65) });
+        y -= 16;
+        for (const a of rdo.atividades) {
+          page.drawText("•", { x: M, y, size: 10, font });
+          page.drawText(a, { x: M + 12, y, size: 10, font });
+          y -= 14;
+        }
+        y -= 10;
+
+        // ----- Fotos -----
+        page.drawText("REGISTRO FOTOGRÁFICO", { x: M, y, size: 11, font: fontBold, color: rgb(0.12, 0.35, 0.65) });
+        y -= 18;
+
+        status.textContent = "Baixando e embutindo fotos...";
+        const embeds = [];
+        for (const f of rdo.fotos) {
+          const bytes = await fetchBytes(f.url);
+          const img = await pdf.embedJpg(bytes);
+          embeds.push({ ...f, img });
+        }
+
+        const pw = (contentW - 18) / 2;   // duas colunas, gap 18
+        const ph = pw * 0.75;             // proporção 4:3
+        const gap = 18;
+        const footerZone = 60;
+
+        // grade em linhas de 2
+        const rows = [];
+        for (let i = 0; i < embeds.length; i += 2) rows.push(embeds.slice(i, i + 2));
+
+        for (const row of rows) {
+          if (y - ph - 24 < footerZone) newPage();
+          row.forEach((e, c) => {
+            const x = M + c * (pw + gap);
+            page.drawImage(e.img, { x, y: y - ph, width: pw, height: ph });
+            page.drawText(e.legenda, { x, y: y - ph - 11, size: 8, font, color: rgb(0.4, 0.4, 0.4) });
+          });
+          y -= ph + 24;
+        }
+        y -= 6;
+
+        // ----- Assinatura -----
+        if (y - 140 < footerZone) newPage();
+        y -= 10;
+        page.drawLine({ start: { x: M, y }, end: { x: M + contentW, y }, thickness: 0.6, color: rgb(0.75, 0.75, 0.75) });
+        y -= 22;
+
+        page.drawText("ASSINATURA", { x: M, y, size: 11, font: fontBold, color: rgb(0.12, 0.35, 0.65) });
+        y -= 26;
+
+        // assinatura visual (nome em itálico + linha)
+        page.drawText(rdo.assinatura.nome, {
+          x: M, y, size: 20, font: fontItal, color: rgb(0.1, 0.25, 0.55)
+        });
+        y -= 6;
+        page.drawLine({ start: { x: M, y }, end: { x: M + 260, y }, thickness: 0.6, color: rgb(0.4, 0.4, 0.4) });
+        y -= 14;
+        page.drawText(rdo.assinatura.cargo, { x: M, y, size: 9.5, font, color: rgb(0.3, 0.3, 0.3) });
+        y -= 13;
+        const dt = new Date(rdo.assinatura.dataHora).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
+        page.drawText(`Assinado em: ${dt}`, { x: M, y, size: 9, font, color: rgb(0.45, 0.45, 0.45) });
+        y -= 22;
+
+        // ----- Caixa de hash -----
+        if (y - 50 < footerZone) newPage();
+        page.drawRectangle({
+          x: M, y: y - 48, width: contentW, height: 48,
+          color: rgb(0.95, 0.96, 0.99), borderColor: rgb(0.8, 0.83, 0.9), borderWidth: 0.5
+        });
+        page.drawText("HASH SHA-256 (integridade do JSON)", {
+          x: M + 8, y: y - 14, size: 8.5, font: fontBold, color: rgb(0.25, 0.3, 0.4)
+        });
+        const chunks = hash.match(/.{1,32}/g);   // 64 chars -> 2 linhas
+        let hy = y - 26;
+        for (const c of chunks) {
+          page.drawText(c, { x: M + 8, y: hy, size: 8, font, color: rgb(0.2, 0.2, 0.25) });
+          hy -= 10;
+        }
+
+        // ----- Rodapé com paginação -----
+        const pages = pdf.getPages();
+        pages.forEach((p, i) => {
+          p.drawText(`RDO ${rdo.id}  •  Página ${i + 1} de ${pages.length}`, {
+            x: M, y: 24, size: 8, font, color: rgb(0.55, 0.55, 0.55)
+          });
+        });
+
+        // ----- Salvar ----------
+        status.textContent = "Salvando PDF...";
+        const bytes = await pdf.save();
+        const blob = new Blob([bytes], { type: "application/pdf" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `RDO-${rdo.id}.pdf`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+        status.innerHTML = `✅ PDF gerado. Hash (primeiros 16): <code>${hash.slice(0, 16)}…</code>`;
+      } catch (err) {
+        console.error(err);
+        status.textContent = "❌ Erro: " + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    showPreviews();
+    $("genBtn").addEventListener("click", generatePdf);
+  </script>
 </body>
 </html>
