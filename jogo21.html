@@ -1,0 +1,889 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Mineração - Martelo do Geólogo</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #1a1a2e;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    cursor: none;
+  }
+  canvas {
+    display: block;
+  }
+  #score {
+    position: fixed;
+    top: 12px;
+    right: 12px;
+    color: #ffd700;
+    font-size: 20px;
+    font-weight: bold;
+    text-shadow: 0 2px 4px rgba(0,0,0,0.7);
+    pointer-events: none;
+    user-select: none;
+    z-index: 10;
+  }
+</style>
+</head>
+<body>
+<div id="score">Pontos: 0</div>
+<canvas id="game"></canvas>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W, H;
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- AUDIO ----------
+let audioCtx = null;
+function initAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+window.addEventListener('pointerdown', initAudio, { once: true });
+
+function playBreakSound(pitch = 1) {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const bufferSize = audioCtx.sampleRate * 0.15;
+  const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < bufferSize; i++) {
+    data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2);
+  }
+  const noise = audioCtx.createBufferSource();
+  noise.buffer = buffer;
+
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 1200 * pitch;
+
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0.4, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+
+  noise.connect(filter).connect(gain).connect(audioCtx.destination);
+  noise.start(now);
+
+  const osc = audioCtx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(180 * pitch, now);
+  osc.frequency.exponentialRampToValueAtTime(40, now + 0.12);
+
+  const oscGain = audioCtx.createGain();
+  oscGain.gain.setValueAtTime(0.35, now);
+  oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+
+  osc.connect(oscGain).connect(audioCtx.destination);
+  osc.start(now);
+  osc.stop(now + 0.13);
+}
+
+function playMineralChime(rarity = 1) {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const baseNotes = rarity >= 80
+    ? [523.25, 659.25, 783.99, 1046.5] // acorde mais brilhante para raros
+    : rarity > 0
+      ? [523.25, 659.25, 783.99]
+      : [392.0, 440.0]; // som mais simples para minerais sem valor
+
+  baseNotes.forEach((freq, i) => {
+    const osc = audioCtx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    const g = audioCtx.createGain();
+    const t = now + i * 0.055;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.18, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+    osc.connect(g).connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + 0.55);
+  });
+}
+
+function playBadSound() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+
+  // Som de "splat" / buzina grave
+  const osc = audioCtx.createOscillator();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(140, now);
+  osc.frequency.exponentialRampToValueAtTime(55, now + 0.22);
+
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(500, now);
+  filter.frequency.exponentialRampToValueAtTime(150, now + 0.22);
+
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0.35, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+
+  osc.connect(filter).connect(gain).connect(audioCtx.destination);
+  osc.start(now);
+  osc.stop(now + 0.26);
+
+  // Ruído abafado
+  const bufferSize = audioCtx.sampleRate * 0.2;
+  const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < bufferSize; i++) {
+    data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.5);
+  }
+  const noise = audioCtx.createBufferSource();
+  noise.buffer = buffer;
+  const nGain = audioCtx.createGain();
+  nGain.gain.setValueAtTime(0.25, now);
+  nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+  noise.connect(nGain).connect(audioCtx.destination);
+  noise.start(now);
+}
+
+// ---------- MINERAIS E OBJETOS ----------
+const ITEMS = [
+  // Simples / Comuns (0 pontos)
+  { name: 'Quartzo',   type: 'mineral', points: 0,    weight: 22, base: '#c9d6e3', dark: '#8a99ab', light: '#f0f7ff', dots: ['#ffffff', '#6d7c8e'] },
+  { name: 'Calcita',   type: 'mineral', points: 0,    weight: 20, base: '#e6e1d3', dark: '#a8a392', light: '#ffffff', dots: ['#fffbe8', '#7d7866'] },
+  { name: 'Mica',      type: 'mineral', points: 0,    weight: 18, base: '#b8a98a', dark: '#7d7055', light: '#e6d9be', dots: ['#fff7e0', '#5c523d'] },
+
+  // Básicos / Baixo valor
+  { name: 'Ferro',     type: 'mineral', points: 10,   weight: 14, base: '#6b7079', dark: '#3c4046', light: '#9aa0aa', dots: ['#b5bcc7', '#2a2d31'] },
+  { name: 'Magnetita', type: 'mineral', points: 10,   weight: 12, base: '#2f3238', dark: '#15171a', light: '#5a5f68', dots: ['#8a8f99', '#0a0b0d'] },
+  { name: 'Bauxita',   type: 'mineral', points: 15,   weight: 10, base: '#c9623a', dark: '#8b3e1f', light: '#e88a5e', dots: ['#ffb27a', '#7a2f14'] },
+
+  // Médio valor
+  { name: 'Pirita',    type: 'mineral', points: 20,   weight: 8,  base: '#c9a83a', dark: '#8a6f1a', light: '#f0d970', dots: ['#fff0a0', '#5e4a0f'] },
+  { name: 'Cobre',     type: 'mineral', points: 25,   weight: 8,  base: '#b5651d', dark: '#7a3f0e', light: '#e08a3c', dots: ['#ffb347', '#5c2e08'] },
+  { name: 'Galena',    type: 'mineral', points: 30,   weight: 6,  base: '#7d8492', dark: '#4a505c', light: '#aab1bd', dots: ['#d0d6e0', '#2f343d'] },
+  { name: 'Malaquita', type: 'mineral', points: 35,   weight: 5,  base: '#1e8f6f', dark: '#0f5a45', light: '#4fc39a', dots: ['#7fe0bd', '#0a3a2c'] },
+
+  // Raros (muito valiosos)
+  { name: 'Ouro',      type: 'mineral', points: 80,   weight: 2.5, base: '#d4af37', dark: '#9a7d1a', light: '#f5d76e', dots: ['#fff3a0', '#6f5a10'] },
+  { name: 'Diamante',  type: 'mineral', points: 150,  weight: 1.0, base: '#7ae7ff', dark: '#2d8ba8', light: '#e8fcff', dots: ['#ffffff', '#1b5c73'] },
+
+  // Objetos proibidos (perdem pontos)
+  { name: 'Fezes',     type: 'bad',     points: -30,  weight: 9 },
+  { name: 'Lixo',      type: 'bad',     points: -20,  weight: 11 },
+];
+
+const TOTAL_WEIGHT = ITEMS.reduce((acc, it) => acc + it.weight, 0);
+
+function pickRandomItem() {
+  let r = Math.random() * TOTAL_WEIGHT;
+  for (const it of ITEMS) {
+    r -= it.weight;
+    if (r <= 0) return it;
+  }
+  return ITEMS[0];
+}
+
+// ---------- ESTADO ----------
+const rocks = [];
+const fragments = [];
+const banners = [];
+const impacts = [];
+let score = 0;
+let lastSpawn = 0;
+let elapsed = 0;
+
+const BASE_FALL_SPEED = 70;
+const BASE_SPAWN_INTERVAL = 1200;
+const MIN_SPAWN_INTERVAL = 260;
+const ACCEL_PER_SECOND = 0.022;
+
+const hammer = {
+  x: W / 2,
+  y: H / 2,
+  size: 96,
+  swing: 0,
+  swinging: false,
+};
+
+function difficultyFactor() {
+  return 1 + elapsed * ACCEL_PER_SECOND * 3.5;
+}
+
+// ---------- TEXTURAS PROCEDURAIS ----------
+function makeRockTexture(mineral, radius) {
+  const size = Math.ceil(radius * 2 + 8);
+  const off = document.createElement('canvas');
+  off.width = size;
+  off.height = size;
+  const o = off.getContext('2d');
+  const cx = size / 2, cy = size / 2;
+
+  const grad = o.createRadialGradient(cx - radius * 0.3, cy - radius * 0.3, radius * 0.1,
+                                       cx, cy, radius);
+  grad.addColorStop(0, mineral.light);
+  grad.addColorStop(0.6, mineral.base);
+  grad.addColorStop(1, mineral.dark);
+
+  o.beginPath();
+  const points = 12;
+  for (let i = 0; i <= points; i++) {
+    const a = (i / points) * Math.PI * 2;
+    const r = radius * (0.88 + Math.random() * 0.18);
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    if (i === 0) o.moveTo(x, y); else o.lineTo(x, y);
+  }
+  o.closePath();
+  o.fillStyle = grad;
+  o.fill();
+
+  o.strokeStyle = mineral.dark;
+  o.lineWidth = 2;
+  o.stroke();
+
+  for (let i = 0; i < 10; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const d = Math.random() * radius * 0.65;
+    const x = cx + Math.cos(a) * d;
+    const y = cy + Math.sin(a) * d;
+    const r = radius * (0.06 + Math.random() * 0.12);
+    o.fillStyle = mineral.dots[Math.floor(Math.random() * mineral.dots.length)];
+    o.globalAlpha = 0.55 + Math.random() * 0.4;
+    o.beginPath();
+    o.arc(x, y, r, 0, Math.PI * 2);
+    o.fill();
+  }
+  o.globalAlpha = 1;
+
+  o.beginPath();
+  o.arc(cx - radius * 0.3, cy - radius * 0.35, radius * 0.22, 0, Math.PI * 2);
+  o.fillStyle = 'rgba(255,255,255,0.35)';
+  o.fill();
+
+  return off;
+}
+
+function makePoopTexture(radius) {
+  const size = Math.ceil(radius * 2 + 8);
+  const off = document.createElement('canvas');
+  off.width = size;
+  off.height = size;
+  const o = off.getContext('2d');
+  const cx = size / 2, cy = size / 2;
+
+  // Base circular escura/fosca para destacar o formato
+  o.beginPath();
+  o.arc(cx, cy, radius * 0.95, 0, Math.PI * 2);
+  o.fillStyle = 'rgba(40, 24, 10, 0.25)';
+  o.fill();
+
+  // Camadas do montinho (espiral de 3 níveis)
+  const layers = [
+    { y: 0.42, w: 0.72, h: 0.34 },
+    { y: 0.12, w: 0.56, h: 0.32 },
+    { y: -0.18, w: 0.38, h: 0.30 },
+  ];
+
+  layers.forEach((L, idx) => {
+    const gx = cx - radius * 0.25;
+    const gy = cy + radius * (L.y - 0.2);
+    const grad = o.createRadialGradient(gx, gy, radius * 0.05, cx, cy + radius * L.y, radius * L.w);
+    grad.addColorStop(0, '#9c5828');
+    grad.addColorStop(0.6, '#6e3a16');
+    grad.addColorStop(1, '#42200a');
+
+    o.beginPath();
+    o.ellipse(cx, cy + radius * L.y, radius * L.w, radius * L.h, 0, 0, Math.PI * 2);
+    o.fillStyle = grad;
+    o.fill();
+    o.strokeStyle = '#2e1506';
+    o.lineWidth = 2;
+    o.stroke();
+
+    // Brilho
+    o.beginPath();
+    o.ellipse(cx - radius * 0.18, cy + radius * (L.y - 0.08), radius * 0.16, radius * 0.07, -0.3, 0, Math.PI * 2);
+    o.fillStyle = 'rgba(255,210,160,0.25)';
+    o.fill();
+  });
+
+  // Ponta enrolada no topo
+  o.beginPath();
+  o.arc(cx, cy - radius * 0.30, radius * 0.12, 0.2, Math.PI * 1.6);
+  o.strokeStyle = '#4d260c';
+  o.lineWidth = radius * 0.14;
+  o.lineCap = 'round';
+  o.stroke();
+
+  return off;
+}
+
+function makeTrashTexture(radius) {
+  const size = Math.ceil(radius * 2 + 8);
+  const off = document.createElement('canvas');
+  off.width = size;
+  off.height = size;
+  const o = off.getContext('2d');
+  const cx = size / 2, cy = size / 2;
+
+  // Saco de lixo amassado (corpo)
+  const grad = o.createRadialGradient(cx - radius * 0.25, cy - radius * 0.2, radius * 0.1, cx, cy, radius);
+  grad.addColorStop(0, '#7a8088');
+  grad.addColorStop(0.55, '#4b5057');
+  grad.addColorStop(1, '#26292e');
+
+  o.beginPath();
+  const pts = 11;
+  for (let i = 0; i <= pts; i++) {
+    const a = (i / pts) * Math.PI * 2;
+    const r = radius * (0.82 + Math.sin(i * 2.3) * 0.12);
+    const x = cx + Math.cos(a) * r;
+    const y = cy + radius * 0.08 + Math.sin(a) * r * 0.88;
+    if (i === 0) o.moveTo(x, y); else o.lineTo(x, y);
+  }
+  o.closePath();
+  o.fillStyle = grad;
+  o.fill();
+  o.strokeStyle = '#181a1d';
+  o.lineWidth = 2;
+  o.stroke();
+
+  // Nó / orelhas do saco no topo
+  o.fillStyle = '#3a3e44';
+  o.strokeStyle = '#181a1d';
+  o.beginPath();
+  o.moveTo(cx - radius * 0.26, cy - radius * 0.45);
+  o.lineTo(cx - radius * 0.42, cy - radius * 0.75);
+  o.lineTo(cx - radius * 0.05, cy - radius * 0.52);
+  o.closePath();
+  o.fill();
+  o.stroke();
+
+  o.beginPath();
+  o.moveTo(cx + radius * 0.24, cy - radius * 0.45);
+  o.lineTo(cx + radius * 0.40, cy - radius * 0.72);
+  o.lineTo(cx + radius * 0.05, cy - radius * 0.52);
+  o.closePath();
+  o.fill();
+  o.stroke();
+
+  // Faixa de amarração
+  o.fillStyle = '#c9a83a';
+  o.fillRect(cx - radius * 0.28, cy - radius * 0.50, radius * 0.56, radius * 0.10);
+
+  // Latinha / lixo saindo do saco
+  o.save();
+  o.translate(cx + radius * 0.15, cy - radius * 0.02);
+  o.rotate(0.45);
+  o.fillStyle = '#d94b3a';
+  o.fillRect(-radius * 0.14, -radius * 0.22, radius * 0.28, radius * 0.44);
+  o.fillStyle = '#e8e8e8';
+  o.fillRect(-radius * 0.14, -radius * 0.08, radius * 0.28, radius * 0.08);
+  o.strokeStyle = '#4a1510';
+  o.lineWidth = 1.8;
+  o.strokeRect(-radius * 0.14, -radius * 0.22, radius * 0.28, radius * 0.44);
+  o.restore();
+
+  // Bananada / casca amarela no canto
+  o.beginPath();
+  o.arc(cx - radius * 0.28, cy + radius * 0.15, radius * 0.16, 0.2, Math.PI * 1.3);
+  o.strokeStyle = '#e6c84f';
+  o.lineWidth = radius * 0.10;
+  o.lineCap = 'round';
+  o.stroke();
+
+  return off;
+}
+
+function spawnRock() {
+  const item = pickRandomItem();
+  const radius = item.type === 'bad' ? 30 + Math.random() * 14 : 28 + Math.random() * 22;
+  const x = radius + 20 + Math.random() * (W - radius * 2 - 40);
+  const y = -radius - 10;
+
+  const factor = difficultyFactor();
+  const vy = (BASE_FALL_SPEED + Math.random() * 60) * factor;
+
+  let texture;
+  if (item.type === 'bad') {
+    texture = item.name === 'Fezes' ? makePoopTexture(radius) : makeTrashTexture(radius);
+  } else {
+    texture = makeRockTexture(item, radius);
+  }
+
+  rocks.push({
+    x, y, vy, radius, item,
+    texture,
+    rotation: item.type === 'bad' ? (Math.random() - 0.5) * 0.6 : Math.random() * Math.PI * 2,
+    rotSpeed: item.type === 'bad' ? (Math.random() - 0.5) * 0.8 * factor : (Math.random() - 0.5) * 1.4 * factor,
+    broken: false,
+  });
+}
+
+function createFragments(rock) {
+  const count = 8 + Math.floor(Math.random() * 5);
+  let colors;
+  if (rock.item.type === 'bad') {
+    colors = rock.item.name === 'Fezes'
+      ? ['#6e3a16', '#8c4d24', '#42200a', '#a3632e']
+      : ['#4b5057', '#7a8088', '#d94b3a', '#c9a83a', '#e6c84f'];
+  } else {
+    colors = [rock.item.base, rock.item.light, rock.item.dark];
+  }
+
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const speed = 90 + Math.random() * 240;
+    fragments.push({
+      x: rock.x + (Math.random() - 0.5) * rock.radius,
+      y: rock.y + (Math.random() - 0.5) * rock.radius,
+      vx: Math.cos(a) * speed,
+      vy: Math.sin(a) * speed - 70,
+      size: 4 + Math.random() * 8,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      life: 0.9 + Math.random() * 0.5,
+      maxLife: 1.4,
+      rotation: Math.random() * Math.PI,
+      rotSpeed: (Math.random() - 0.5) * 12,
+    });
+  }
+}
+
+function createBanner(text, color, x, y) {
+  banners.push({
+    text,
+    x: Math.min(Math.max(x, 170), W - 170),
+    y: Math.max(y, 60),
+    life: 2.2,
+    maxLife: 2.2,
+    color,
+  });
+}
+
+function createImpact(x, y, color = '#ffd27a') {
+  impacts.push({ x, y, life: 0.35, maxLife: 0.35, color });
+}
+
+// ---------- INPUT ----------
+canvas.addEventListener('pointermove', (e) => {
+  hammer.x = e.clientX;
+  hammer.y = e.clientY;
+});
+
+canvas.addEventListener('pointerdown', (e) => {
+  initAudio();
+
+  const mx = e.clientX, my = e.clientY;
+  hammer.x = mx;
+  hammer.y = my;
+
+  hammer.swinging = true;
+  hammer.swing = 0;
+
+  // Colisão
+  let hitSomething = false;
+  for (let i = rocks.length - 1; i >= 0; i--) {
+    const r = rocks[i];
+    if (r.broken) continue;
+    const dx = mx - r.x, dy = my - r.y;
+    if (dx * dx + dy * dy <= (r.radius + 8) * (r.radius + 8)) {
+      r.broken = true;
+      hitSomething = true;
+      createFragments(r);
+      rocks.splice(i, 1);
+
+      const item = r.item;
+      if (item.type === 'bad') {
+        score += item.points;
+        playBadSound();
+        createImpact(mx, my, '#ff4d4d');
+        createBanner(`${item.name}! ${item.points}`, '#ff5555', r.x, r.y - r.radius - 24);
+      } else {
+        score += item.points;
+        playBreakSound(0.8 + Math.random() * 0.6);
+        playMineralChime(item.points);
+
+        if (item.points === 0) {
+          createImpact(mx, my, '#b0c4de');
+          createBanner(`${item.name} (0 pts)`, '#c9d6e3', r.x, r.y - r.radius - 24);
+        } else {
+          createImpact(mx, my, item.light);
+          createBanner(`${item.name} +${item.points}`, item.light, r.x, r.y - r.radius - 24);
+        }
+      }
+
+      document.getElementById('score').textContent = 'Pontos: ' + score;
+      break;
+    }
+  }
+
+  if (!hitSomething) {
+    createImpact(mx, my, '#ffd27a');
+  }
+});
+
+// ---------- LOOP ----------
+let lastTime = performance.now();
+
+function update(dt) {
+  elapsed += dt;
+  const factor = difficultyFactor();
+
+  lastSpawn += dt * 1000;
+  const interval = Math.max(MIN_SPAWN_INTERVAL, BASE_SPAWN_INTERVAL / factor);
+  if (lastSpawn >= interval) {
+    lastSpawn = 0;
+    spawnRock();
+  }
+
+  for (let i = rocks.length - 1; i >= 0; i--) {
+    const r = rocks[i];
+    r.y += r.vy * dt;
+    r.rotation += r.rotSpeed * dt;
+    if (r.y - r.radius > H + 20) rocks.splice(i, 1);
+  }
+
+  for (let i = fragments.length - 1; i >= 0; i--) {
+    const f = fragments[i];
+    f.x += f.vx * dt;
+    f.y += f.vy * dt;
+    f.vy += 600 * dt;
+    f.vx *= 0.99;
+    f.rotation += f.rotSpeed * dt;
+    f.life -= dt;
+    if (f.life <= 0 || f.y > H + 50) fragments.splice(i, 1);
+  }
+
+  for (let i = banners.length - 1; i >= 0; i--) {
+    const b = banners[i];
+    b.life -= dt;
+    b.y -= 35 * dt;
+    if (b.life <= 0) banners.splice(i, 1);
+  }
+
+  for (let i = impacts.length - 1; i >= 0; i--) {
+    const im = impacts[i];
+    im.life -= dt;
+    if (im.life <= 0) impacts.splice(i, 1);
+  }
+
+  if (hammer.swinging) {
+    hammer.swing += dt / 0.18;
+    if (hammer.swing >= 1) {
+      hammer.swinging = false;
+      hammer.swing = 0;
+    }
+  }
+}
+
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#2c1e4a');
+  g.addColorStop(0.5, '#1a1a2e');
+  g.addColorStop(1, '#0f0f1a');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  for (let i = 0; i < 60; i++) {
+    const sx = (i * 137.5) % W;
+    const sy = (i * 73.3) % (H * 0.6);
+    ctx.beginPath();
+    ctx.arc(sx, sy, 1 + (i % 2), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawRock(r) {
+  ctx.save();
+  ctx.translate(r.x, r.y);
+  ctx.rotate(r.rotation);
+  ctx.drawImage(r.texture, -r.texture.width / 2, -r.texture.height / 2);
+  ctx.restore();
+}
+
+function drawFragments() {
+  for (const f of fragments) {
+    const alpha = Math.min(1, f.life / 0.4);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(f.x, f.y);
+    ctx.rotate(f.rotation);
+    ctx.fillStyle = f.color;
+    ctx.beginPath();
+    const s = f.size;
+    ctx.moveTo(-s, -s * 0.4);
+    ctx.lineTo(s * 0.3, -s);
+    ctx.lineTo(s, s * 0.2);
+    ctx.lineTo(s * 0.1, s);
+    ctx.lineTo(-s * 0.8, s * 0.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawBanner(b) {
+  const t = b.life / b.maxLife;
+  const alpha = t > 0.7 ? (1 - t) / 0.3 : t / 0.7;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, alpha * 1.5);
+  ctx.font = 'bold 22px "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const metrics = ctx.measureText(b.text);
+  const w = metrics.width + 48;
+  const h = 46;
+
+  const bgGrad = ctx.createLinearGradient(b.x - w / 2, b.y - h / 2, b.x + w / 2, b.y + h / 2);
+  bgGrad.addColorStop(0, 'rgba(20,20,40,0.92)');
+  bgGrad.addColorStop(1, 'rgba(40,30,70,0.92)');
+
+  ctx.fillStyle = bgGrad;
+  roundRect(ctx, b.x - w / 2, b.y - h / 2, w, h, 10);
+  ctx.fill();
+
+  ctx.strokeStyle = b.color;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = b.color;
+  ctx.fillText(b.text, b.x, b.y + 1);
+  ctx.restore();
+}
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+function drawImpacts() {
+  for (const im of impacts) {
+    const t = 1 - im.life / im.maxLife;
+    const r = 10 + t * 42;
+    ctx.save();
+    ctx.globalAlpha = (1 - t) * 0.9;
+    ctx.strokeStyle = im.color || '#ffd27a';
+    ctx.lineWidth = 3 * (1 - t) + 1;
+    ctx.beginPath();
+    ctx.arc(im.x, im.y, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + t;
+      ctx.beginPath();
+      ctx.moveTo(im.x + Math.cos(a) * r * 0.7, im.y + Math.sin(a) * r * 0.7);
+      ctx.lineTo(im.x + Math.cos(a) * r * 1.3, im.y + Math.sin(a) * r * 1.3);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+// ---------- MARTELO DE GEÓLOGO (fiel à imagem) ----------
+// Cabeça cinza metálica: face reta à esquerda, ponta curva à direita.
+// Cabo azul-marinho com dois filetes amarelos no topo e ponteira amarela embaixo.
+function drawHammer() {
+  const x = hammer.x, y = hammer.y;
+  const s = hammer.size;
+
+  let swingAngle = 0;
+  if (hammer.swinging) {
+    const t = hammer.swing;
+    swingAngle = Math.sin(t * Math.PI) * 1.15;
+  } else {
+    swingAngle = Math.sin(performance.now() / 450) * 0.06;
+  }
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(-0.45 + swingAngle);
+
+  // Sombra
+  ctx.save();
+  ctx.translate(5, 7);
+  ctx.globalAlpha = 0.32;
+  ctx.fillStyle = '#000';
+  drawHammerBody(s);
+  ctx.restore();
+
+  drawHammerBody(s);
+  ctx.restore();
+}
+
+function drawHammerBody(s) {
+  const outline = '#2a2a2e';
+  const lw = Math.max(1.8, s * 0.022);
+
+  // ----- CABO AZUL -----
+  const handleGrad = ctx.createLinearGradient(-s * 0.10, 0, s * 0.10, 0);
+  handleGrad.addColorStop(0, '#1a2b59');
+  handleGrad.addColorStop(0.35, '#2c4485');
+  handleGrad.addColorStop(0.65, '#223870');
+  handleGrad.addColorStop(1, '#132042');
+
+  ctx.fillStyle = handleGrad;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = lw;
+
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.085, s * 0.36);
+  ctx.lineTo(s * 0.085, s * 0.36);
+  // Lado direito do cabo (leve afinamento no meio, alargamento na base)
+  ctx.quadraticCurveTo(s * 0.085, s * 0.75, s * 0.105, s * 1.04);
+  ctx.quadraticCurveTo(s * 0.11, s * 1.14, s * 0.06, s * 1.15);
+  // Base
+  ctx.lineTo(-s * 0.06, s * 1.15);
+  // Lado esquerdo
+  ctx.quadraticCurveTo(-s * 0.11, s * 1.14, -s * 0.105, s * 1.04);
+  ctx.quadraticCurveTo(-s * 0.085, s * 0.75, -s * 0.085, s * 0.36);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Brilho vertical sutil no cabo azul
+  ctx.fillStyle = 'rgba(140, 180, 255, 0.14)';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.045, s * 0.42);
+  ctx.lineTo(-s * 0.015, s * 0.42);
+  ctx.lineTo(-s * 0.025, s * 1.03);
+  ctx.lineTo(-s * 0.055, s * 1.03);
+  ctx.closePath();
+  ctx.fill();
+
+  // ----- PONTEIRA AMARELA (BASE) -----
+  const yellowGrad = ctx.createLinearGradient(-s * 0.1, s * 1.08, s * 0.1, s * 1.18);
+  yellowGrad.addColorStop(0, '#b89c2e');
+  yellowGrad.addColorStop(0.5, '#f2dc68');
+  yellowGrad.addColorStop(1, '#c9ae38');
+
+  ctx.fillStyle = yellowGrad;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.095, s * 1.09);
+  ctx.lineTo(s * 0.095, s * 1.09);
+  ctx.quadraticCurveTo(s * 0.105, s * 1.17, s * 0.055, s * 1.18);
+  ctx.lineTo(-s * 0.055, s * 1.18);
+  ctx.quadraticCurveTo(-s * 0.105, s * 1.17, -s * 0.095, s * 1.09);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // ----- DOIS FILETES AMARELOS NO TOPO DO CABO -----
+  const drawYellowBand = (yPos) => {
+    ctx.fillStyle = yellowGrad;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = lw * 0.7;
+    ctx.beginPath();
+    ctx.rect(-s * 0.086, yPos, s * 0.172, s * 0.022);
+    ctx.fill();
+    ctx.stroke();
+  };
+  drawYellowBand(s * 0.385);
+  drawYellowBand(s * 0.418);
+
+  // ----- CABEÇA E PESCOÇO METÁLICOS (CINZA) -----
+  const metalGrad = ctx.createLinearGradient(-s * 0.45, -s * 0.18, s * 0.55, s * 0.36);
+  metalGrad.addColorStop(0, '#c8c8c8');
+  metalGrad.addColorStop(0.4, '#b0b0b0');
+  metalGrad.addColorStop(0.75, '#969696');
+  metalGrad.addColorStop(1, '#7e7e7e');
+
+  ctx.fillStyle = metalGrad;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+
+  ctx.beginPath();
+  // Face reta esquerda (topo)
+  ctx.moveTo(-s * 0.40, -s * 0.14);
+  // Topo levemente arqueado até a ponta direita (pico)
+  ctx.quadraticCurveTo(-s * 0.05, -s * 0.19, s * 0.22, -s * 0.13);
+  ctx.quadraticCurveTo(s * 0.44, -s * 0.08, s * 0.58, -s * 0.055);
+  // Parte inferior do pico voltando ao pescoço
+  ctx.quadraticCurveTo(s * 0.40, -s * 0.025, s * 0.15, -s * 0.02);
+  // Lado direito do pescoço descendo
+  ctx.quadraticCurveTo(s * 0.11, s * 0.14, s * 0.095, s * 0.36);
+  // Base do pescoço (encontro com o cabo)
+  ctx.lineTo(-s * 0.095, s * 0.36);
+  // Lado esquerdo do pescoço subindo
+  ctx.quadraticCurveTo(-s * 0.11, s * 0.14, -s * 0.13, s * 0.015);
+  // Parte inferior da face esquerda (martelo chato)
+  ctx.lineTo(-s * 0.29, s * 0.015);
+  ctx.lineTo(-s * 0.40, -s * 0.015);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Sombra interna na parte de baixo da cabeça/pescoço
+  ctx.fillStyle = 'rgba(40,40,45,0.18)';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.38, -s * 0.01);
+  ctx.lineTo(-s * 0.28, s * 0.01);
+  ctx.quadraticCurveTo(-s * 0.11, s * 0.05, -s * 0.08, s * 0.35);
+  ctx.lineTo(s * 0.08, s * 0.35);
+  ctx.quadraticCurveTo(s * 0.10, s * 0.14, s * 0.14, -s * 0.01);
+  ctx.quadraticCurveTo(s * 0.36, -s * 0.02, s * 0.52, -s * 0.05);
+  ctx.quadraticCurveTo(s * 0.35, -s * 0.055, s * 0.05, -s * 0.04);
+  ctx.closePath();
+  ctx.fill();
+
+  // Brilho no topo da cabeça
+  ctx.fillStyle = 'rgba(255,255,255,0.42)';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.36, -s * 0.12);
+  ctx.quadraticCurveTo(-s * 0.02, -s * 0.165, s * 0.28, -s * 0.105);
+  ctx.quadraticCurveTo(-s * 0.02, -s * 0.13, -s * 0.36, -s * 0.09);
+  ctx.closePath();
+  ctx.fill();
+
+  // Brilho sutil na face reta esquerda
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.38, -s * 0.12);
+  ctx.lineTo(-s * 0.34, -s * 0.12);
+  ctx.lineTo(-s * 0.34, -s * 0.02);
+  ctx.lineTo(-s * 0.38, -s * 0.025);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function render() {
+  drawBackground();
+
+  for (const r of rocks) drawRock(r);
+  drawFragments();
+  drawImpacts();
+  for (const b of banners) drawBanner(b);
+
+  drawHammer();
+}
+
+function loop(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+spawnRock();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
